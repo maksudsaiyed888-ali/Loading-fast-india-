@@ -85,9 +85,7 @@ const LOW_BALANCE_THRESHOLD = 20;
 async function getSmsBalance(): Promise<number | null> {
   if (!FAST2SMS_KEY) return null;
   try {
-    const res = await fetch("https://www.fast2sms.com/dev/wallet", {
-      headers: { authorization: FAST2SMS_KEY },
-    });
+    const res = await fetch(`https://www.fast2sms.com/dev/wallet?authorization=${FAST2SMS_KEY}`);
     const data = await res.json() as { return?: boolean; wallet?: string };
     if (data.return && data.wallet) return parseFloat(data.wallet);
     return null;
