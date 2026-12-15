@@ -34,43 +34,89 @@ export default function DriverProfileScreen() {
     selfiePhoto: currentDriver?.selfiePhoto || '',
   });
 
-  const pickKycPhoto = async (key: keyof typeof kycPhotos, source: 'camera' | 'gallery') => {
+  const MAX_BASE64_CHARS = 180000; // ~135 KB per photo so 4 photos stay well under Firestore's 1 MB limit
+
+const pickKycPhoto = async (key: keyof typeof kycPhotos, source: 'camera' | 'gallery') => {
+  try {
+    let result: ImagePicker.ImagePickerResult;
+
+    if (source === 'camera') {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Camera Permission', 'Camera access नहीं मिला। Gallery से फ़ोटो चुन सकते हैं।', [
+          { text: '🖼️ Gallery खोलें', onPress: () => pickKycPhoto(key, 'gallery') },
+          { text: 'Cancel', style: 'cancel' },
+        ]);
+        return;
+      }
+      result = await ImagePicker.launchCameraAsync({
+        quality: 0.25,
+        base64: true,
+        allowsEditing: false,
+      });
+    } else {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Gallery Permission', 'Gallery access नहीं मिला। कृपया परमिशन दें।');
+        return;
+      }
+      result = await ImagePicker.launchImageLibraryAsync({
+        quality: 0.25,
+        base64: true,
+        allowsEditing: false,
+      });
+    }
+
+    if (result.canceled || !result.assets?.[0]) return;
+
+    const asset = result.assets[0];
+    const uri = asset.uri;
+    const base64DataUrl =
+      asset.base64 && asset.base64.length <= MAX_BASE64_CHARS
+        ? `data:image/jpeg;base64,${asset.base64}`
+        : null;
+
+    setUploadingPhoto(key);
+
+    const driverId = currentDriver?.id || user?.id;
+
     try {
-      let result;
-      if (source === 'camera') {
-        const perm = await ImagePicker.requestCameraPermissionsAsync();
-        if (!perm.granted) {
-          Alert.alert('Camera Permission', 'Camera access नहीं मिला। Gallery से try करें।', [
-            { text: '🖼️ Gallery खोलें', onPress: () => pickKycPhoto(key, 'gallery') },
-            { text: 'Cancel', style: 'cancel' },
-          ]);
-          return;
-        }
-        result = await ImagePicker.launchCameraAsync({ quality: 0.7, allowsEditing: true, aspect: key === 'selfiePhoto' ? [1, 1] : [4, 3] });
-      } else {
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-        result = await ImagePicker.launchImageLibraryAsync({ quality: 0.7, allowsEditing: true, aspect: key === 'selfiePhoto' ? [1, 1] : [4, 3] });
-      }
-      if (result.canceled || !result.assets?.[0]) return;
-      const uri = result.assets[0].uri;
-      setUploadingPhoto(key);
-      try {
-        const driverId = user?.id || 'temp';
-        const url = await uploadPhotoToStorage(uri, `drivers/${driverId}/${key}_${Date.now()}.jpg`);
-        setKycPhotos(p => ({ ...p, [key]: url }));
+      const storagePath = `drivers/${driverId || 'temp'}/${key}.jpg`;
+      const url = await uploadPhotoToStorage(uri, storagePath);
+
+      setKycPhotos((prev) => ({ ...prev, [key]: url }));
+      if (driverId) {
         await updateDoc(doc(db, 'drivers', driverId), { [key]: url });
-        Alert.alert('✅ Photo Updated!', 'KYC document update हो गया।');
-      } catch {
-        setKycPhotos(p => ({ ...p, [key]: uri }));
-        Alert.alert('⚠️ Saved Locally', 'Internet slow है — photo locally saved है।');
-      } finally {
-        setUploadingPhoto(null);
       }
-    } catch {
-      Alert.alert('त्रुटि', 'Photo नहीं मिली। फिर try करें।');
+      Alert.alert('✅ Photo Uploaded!', 'KYC document cloud पर update हो गया है।');
+    } catch (_storageErr) {
+      // Without Firebase Blaze Storage, save compact base64 (if small enough) or local URI
+      const fallbackValue = base64DataUrl || uri;
+      setKycPhotos((prev) => ({ ...prev, [key]: fallbackValue }));
+
+      if (driverId && base64DataUrl) {
+        await updateDoc(doc(db, 'drivers', driverId), { [key]: base64DataUrl });
+        Alert.alert(
+          '✅ Photo Saved',
+          'Storage upgrade के बिना फ़ोटो रिकॉर्ड में सेव हो गई है।'
+        );
+      } else if (driverId && !base64DataUrl) {
+        Alert.alert(
+          '⚠️ फ़ोटो का साइज़ बड़ा है',
+          'फ़ोटो स्क्रीन पर दिख रही है, लेकिन Firestore में सेव करने के लिए कृपया और पास या साफ़ फ़ोटो लें।'
+        );
+      } else {
+        Alert.alert('⚠️ Saved on Device', 'फ़ोटो अभी डिवाइस पर सेव हुई है।');
+      }
+    } finally {
       setUploadingPhoto(null);
     }
-  };
+  } catch (_err) {
+    Alert.alert('त्रुटि', 'Photo नहीं मिली। फिर try करें।');
+    setUploadingPhoto(null);
+  }
+};
+
 
   const showKycPicker = (key: keyof typeof kycPhotos, label: string) => {
     Alert.alert(`📄 ${label}`, 'Photo कैसे लें?', [
